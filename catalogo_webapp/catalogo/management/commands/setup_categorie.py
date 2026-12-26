@@ -1,20 +1,20 @@
 """
-Set up the catalog's real section taxonomy: Pittura, Arti applicate, Film — matching the
-editor's "Istruzioni all'uso" for volume 1 (Dec 2026 realignment; replaces an earlier
-5-category Pittura/Disegno/Scultura/Arti applicate/Cinema attempt, which replaced the
-placeholder "Dipinti"/"Opere su carta" categories seed_demo.py created early on, before any
-real classification scheme was settled).
+Set up the catalog's real section taxonomy: Pittura, Disegno, Scultura, Arti applicate,
+Cinema — replacing the placeholder "Dipinti"/"Opere su carta" categories that seed_demo.py
+created early on, before the real classification scheme was settled.
 
 Usage:
     python manage.py setup_categorie
 
 Safe to re-run: every category is get_or_create'd by slug. Existing works keep whatever
-tipo_opera they're already assigned — this command only makes sure the three real categories
-exist and are visible in the public nav, deactivates the retired disegno/scultura/cinema
-categories (reassigning works off them is still a one-off data decision, not something this
-command does blindly — see the warning below), and keeps "Da classificare" (the import's
-default holding bucket for anything not yet reviewed) out of the public nav without deleting
-it, since works may still be pointing at it.
+tipo_opera they're already assigned — this command only makes sure the five real categories
+exist and are visible in the public nav, and makes sure "Da classificare" (the import's
+default holding bucket for anything not yet reviewed) stays out of the public nav without
+deleting it, since works may still be pointing at it.
+
+Re-assigning the 129 imported works into these categories is a curatorial decision, not
+something this command guesses at — do that from /admin/ (or ask for a proposed mapping
+based on the Tecnica field, reviewed before applying).
 """
 from django.core.management.base import BaseCommand
 
@@ -22,10 +22,11 @@ from catalogo.models import TipoOpera
 
 CATEGORIE = [
     ("pittura", "Pittura", 1),
-    ("arti-applicate", "Arti applicate", 2),
-    ("film", "Film", 3),
+    ("disegno", "Disegno", 2),
+    ("scultura", "Scultura", 3),
+    ("arti-applicate", "Arti applicate", 4),
+    ("cinema", "Cinema", 5),
 ]
-RETIRED = ("disegno", "scultura", "cinema")
 
 
 class Command(BaseCommand):
@@ -46,16 +47,10 @@ class Command(BaseCommand):
             da_classificare.save(update_fields=["attivo"])
             self.stdout.write("'Da classificare' nascosta dalla navigazione pubblica (resta visibile/assegnabile in admin).")
 
-        for old_slug in ("dipinti", "opere-su-carta", *RETIRED):
+        for old_slug in ("dipinti", "opere-su-carta"):
             old = TipoOpera.objects.filter(slug=old_slug).first()
-            if old is None:
-                continue
-            if old.attivo:
-                old.attivo = False
-                old.save(update_fields=["attivo"])
-                self.stdout.write(f"'{old.nome}' ({old_slug}) disattivata (categoria superata).")
-            if old.opere.exists():
+            if old and old.opere.exists():
                 self.stdout.write(self.style.WARNING(
                     f"Attenzione: '{old.nome}' ({old_slug}) ha ancora {old.opere.count()} opere assegnate — "
-                    f"riassegnale a una delle nuove categorie da /admin/."
+                    f"riassegnale a una delle nuove categorie da /admin/, poi puoi disattivarla o eliminarla."
                 ))
