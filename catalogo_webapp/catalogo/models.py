@@ -240,7 +240,7 @@ class Opera(LegacyIdMixin, models.Model):
     titolo = models.TextField()
     tipo_opera = models.ForeignKey(
         TipoOpera, on_delete=models.PROTECT, related_name="opere",
-        help_text="Sezione del catalogo — campo solo sito, non presente in Access.",
+        help_text="Sezione del catalogo — dal campo 'Categoria' di Access (da Di_Cocco_Archivio_v15.accdb in poi).",
     )
 
     anno_testo = models.CharField("Anno (testo)", max_length=50, blank=True, help_text="Es. \"1965 ca.\"")
@@ -270,12 +270,34 @@ class Opera(LegacyIdMixin, models.Model):
     )
     collocazione = models.TextField(blank=True)
     provenienza = models.TextField(blank=True)
+    collezione_provenienza = models.TextField(
+        "Collezione (provenienza)", blank=True,
+        help_text="Campo 'Collezione' di Access: una collezione per cui l'opera è passata in "
+        "precedenza, distinta da 'collocazione' (sede attuale). Confluisce in 'Provenienza' "
+        "in fase di esportazione verso il sito.",
+    )
     acquisizioni_prestiti = models.TextField(
         "Acquisizioni e prestiti", blank=True,
-        help_text="Storia di proprietà (acquisizioni, passaggi, prestiti) — campo solo sito, "
-        "compilato manualmente in redazione.",
+        help_text="Storia di proprietà (acquisizioni, passaggi, prestiti) — dal campo "
+        "'Acquisizioni_e_prestiti' di Access.",
     )
+    aste = models.TextField(blank=True, help_text="Passaggi in asta dell'opera (campo 'Aste' di Access).")
     note = models.TextField(blank=True)
+
+    # Campi specifici arti applicate (Access: Descrizione, Autore, Disegno, Esecuzione,
+    # Commissione) — valorizzati solo per le opere con tipo_opera "Arte applicata".
+    descrizione = models.TextField(blank=True)
+    autore = models.CharField(max_length=255, blank=True)
+    disegno = models.CharField(max_length=255, blank=True)
+    esecuzione = models.CharField(max_length=255, blank=True)
+    commissione = models.CharField(max_length=255, blank=True)
+
+    # Campi specifici cinema (Access: Film, Regista, Produzione, Ruolo) — ancora senza opere
+    # classificate come "Cinema" al momento dell'introduzione di questi campi.
+    film = models.CharField(max_length=255, blank=True)
+    regista = models.CharField(max_length=255, blank=True)
+    produzione = models.CharField(max_length=255, blank=True)
+    ruolo = models.CharField("Ruolo di Di Cocco", max_length=255, blank=True)
 
     pubblicata = models.BooleanField(
         default=False,
@@ -552,7 +574,12 @@ class RiferimentoBibliografico(LegacyIdMixin, models.Model):
             locatore.append(escape(self.pagina))
         if self.sala:
             locatore.append(f"sala {escape(self.sala)}")
-        if locatore and riprodotta:
+        # From Di_Cocco_Archivio_v15.accdb on, some tavola/numero_riproduzione values already
+        # come with "ripr." baked in by the archive itself (e.g. "ripr. n. 192") — prepending
+        # it again produced "ripr. ripr. n. 192" the first time this was checked against the
+        # new data, the same class of bug Bedarida flagged for the previous "ripr. n. n."
+        # double-prefix, just from a different source this time.
+        if locatore and riprodotta and not re.match(r"^ripr\.?\s", locatore[0], re.I):
             locatore[0] = f"ripr. {locatore[0]}"
         if locatore:
             citazione += ", " + ", ".join(locatore)

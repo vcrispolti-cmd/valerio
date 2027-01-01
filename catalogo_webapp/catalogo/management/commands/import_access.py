@@ -14,10 +14,13 @@ is read once via mdb-export and parsed as CSV.
 Safe to re-run: every table it writes to carries a `legacy_id` (the original Access primary
 key), and rows are upserted with `update_or_create(legacy_id=...)` rather than blindly
 inserted, so re-running after new Access edits updates existing rows instead of duplicating
-them. Two exceptions, deliberately: `Opera.tipo_opera` (category) and `Opera.pubblicata`
-(publication flag) are only set the first time a work is created — these are curatorial
-decisions made on the website, and a re-run must not clobber them just because Access has no
-equivalent field to compare against.
+them. One exception, deliberately: `Opera.pubblicata` (publication flag) is only set the first
+time a work is created — it's a curatorial decision made on the website, and a re-run must not
+clobber it just because Access has no equivalent field to compare against. `Opera.tipo_opera`
+used to be a similar website-only exception (Access had no category field at all), but from
+Di_Cocco_Archivio_v15.accdb on, Access carries its own authoritative `Categoria` field, so it
+is now re-applied on every run (see CATEGORIA_TO_SLUG below) — except for a row whose Categoria
+value isn't one of the five known categories, which keeps whatever tipo_opera it already had.
 
 Images are never required to be present at import time. Every Immagine row with a Nome_File
 gets Immagine.file pointed at media/immagini/<Nome_File> by reference only (no bytes read, no
@@ -61,6 +64,18 @@ from catalogo.models import (
 YEAR_RANGE_RE = re.compile(r"(\d{4})\s*[-/]\s*(\d{2,4})")
 SINGLE_YEAR_RE = re.compile(r"(\d{4})")
 ACCESS_DATE_RE = re.compile(r"^(\d{2})/(\d{2})/(\d{2})\s")
+
+# Access's Categoria (Opere.Categoria, from Di_Cocco_Archivio_v15.accdb on) -> TipoOpera.slug.
+# Unlike every other Opera field, tipo_opera used to be a website-only curatorial addition
+# (Access had no section/category field at all) — now that Access carries its own
+# authoritative classification, it is re-applied on every import run, not just at creation.
+CATEGORIA_TO_SLUG = {
+    "pittura": "pittura",
+    "disegno": "disegno",
+    "scultura": "scultura",
+    "arte applicata": "arti-applicate",
+    "cinema": "cinema",
+}
 
 
 class DryRunRollback(Exception):
@@ -172,6 +187,26 @@ def mdb_export(accdb_path, table):
     return list(csv.DictReader(io.StringIO(result.stdout)))
 
 
+def upsert_lookup(model, legacy_id, nome, stats, table_label, **defaults):
+    """Like model.objects.update_or_create(legacy_id=...), but first adopts a pre-existing
+    row with a matching `nome` and no legacy_id — needed because resolve_or_create_lookup
+    sometimes creates a lookup row on the fly (legacy_id=None) from a free-text value seen in
+    a data table before Access's own lookup table formally gains that same value with a real
+    ID on a later import: without this, update_or_create would try to INSERT a second row
+    with the same (unique) nome and fail."""
+    obj = model.objects.filter(legacy_id=None, nome__iexact=nome).first()
+    if obj is not None:
+        for k, v in {**defaults, "nome": nome}.items():
+            setattr(obj, k, v)
+        obj.legacy_id = legacy_id
+        obj.save()
+        stats.bump(table_label, "updated")
+        return obj
+    obj, created = model.objects.update_or_create(legacy_id=legacy_id, defaults={**defaults, "nome": nome})
+    stats.bump(table_label, "created" if created else "updated")
+    return obj
+
+
 def resolve_or_create_lookup(model, text, stats, table_label):
     text = (text or "").strip()
     if not text:
@@ -256,48 +291,39 @@ class Command(BaseCommand):
     # ------------------------------------------------------------------
     def import_lookups(self, accdb_path, stats):
         for row in mdb_export(accdb_path, "Tipo_Esposizione"):
-            _, created = TipoEsposizione.objects.update_or_create(
-                legacy_id=parse_int(row["ID_TipoEsposizione"]),
-                defaults=dict(nome=row["Tipo_Esposizione"], normalizzato=row.get("Tipo_Esposizione_Normalizzato") or ""),
+            upsert_lookup(
+                TipoEsposizione, parse_int(row["ID_TipoEsposizione"]), row["Tipo_Esposizione"],
+                stats, "Tipo_Esposizione",
+                normalizzato=row.get("Tipo_Esposizione_Normalizzato") or "",
             )
-            stats.bump("Tipo_Esposizione", "created" if created else "updated")
 
         for row in mdb_export(accdb_path, "Tipo_Immagine"):
-            _, created = TipoImmagine.objects.update_or_create(
-                legacy_id=parse_int(row["ID_TipoImmagine"]),
-                defaults=dict(
-                    nome=row["Tipo_Immagine"],
-                    descrizione_tipo=row.get("Descrizione_Tipo") or "",
-                    ordine=parse_int(row.get("Ordine_Visualizzazione")) or 0,
-                    attivo=parse_bool(row.get("Attivo")),
-                    note=row.get("Note") or "",
-                ),
+            upsert_lookup(
+                TipoImmagine, parse_int(row["ID_TipoImmagine"]), row["Tipo_Immagine"],
+                stats, "Tipo_Immagine",
+                descrizione_tipo=row.get("Descrizione_Tipo") or "",
+                ordine=parse_int(row.get("Ordine_Visualizzazione")) or 0,
+                attivo=parse_bool(row.get("Attivo")),
+                note=row.get("Note") or "",
             )
-            stats.bump("Tipo_Immagine", "created" if created else "updated")
 
         for row in mdb_export(accdb_path, "Tipo_Fonte_Bibliografica"):
-            _, created = TipoFonteBibliografica.objects.update_or_create(
-                legacy_id=parse_int(row["ID"]),
-                defaults=dict(
-                    nome=row["Tipo_Pubblicazione"],
-                    ordine=parse_int(row.get("Ordine")) or 0,
-                    attivo=parse_bool(row.get("Attivo")),
-                    note=row.get("Note") or "",
-                ),
+            upsert_lookup(
+                TipoFonteBibliografica, parse_int(row["ID"]), row["Tipo_Pubblicazione"],
+                stats, "Tipo_Fonte_Bibliografica",
+                ordine=parse_int(row.get("Ordine")) or 0,
+                attivo=parse_bool(row.get("Attivo")),
+                note=row.get("Note") or "",
             )
-            stats.bump("Tipo_Fonte_Bibliografica", "created" if created else "updated")
 
         for row in mdb_export(accdb_path, "Tipo_Riferimento_in_Fonte"):
-            _, created = TipoRiferimentoInFonte.objects.update_or_create(
-                legacy_id=parse_int(row["ID"]),
-                defaults=dict(
-                    nome=row["Tipo_Fonte"],
-                    ordine=parse_int(row.get("Ordine")) or 0,
-                    attivo=parse_bool(row.get("Attivo")),
-                    note=row.get("Note") or "",
-                ),
+            upsert_lookup(
+                TipoRiferimentoInFonte, parse_int(row["ID"]), row["Tipo_Fonte"],
+                stats, "Tipo_Riferimento_in_Fonte",
+                ordine=parse_int(row.get("Ordine")) or 0,
+                attivo=parse_bool(row.get("Attivo")),
+                note=row.get("Note") or "",
             )
-            stats.bump("Tipo_Riferimento_in_Fonte", "created" if created else "updated")
 
     # ------------------------------------------------------------------
     def import_sedi(self, accdb_path, stats):
@@ -399,6 +425,15 @@ class Command(BaseCommand):
                 stats.warn(f"Opere ID_Opera={legacy_id}: Numero_Scheda '{original}' duplicato, reso univoco come '{numero_scheda}'")
             existing_ns.add(numero_scheda)
 
+            categoria_raw = (row.get("Categoria") or "").strip()
+            tipo_opera = None
+            if categoria_raw:
+                slug = CATEGORIA_TO_SLUG.get(categoria_raw.lower())
+                if slug:
+                    tipo_opera = TipoOpera.objects.filter(slug=slug).first()
+                if tipo_opera is None:
+                    stats.warn(f"Opere ID_Opera={legacy_id}: Categoria '{categoria_raw}' non riconosciuta")
+
             fields = dict(
                 numero_scheda=numero_scheda,
                 numero_archivio=row.get("Numero_Archivio") or "",
@@ -418,10 +453,26 @@ class Command(BaseCommand):
                 iscrizioni=row.get("Iscrizioni") or "",
                 collocazione=row.get("Collocazione") or "",
                 provenienza=row.get("Provenienza") or "",
+                collezione_provenienza=row.get("Collezione") or "",
+                acquisizioni_prestiti=row.get("Acquisizioni_e_prestiti") or "",
+                aste=row.get("Aste") or "",
                 note=row.get("Note_Opera") or "",
                 stato_conservazione=row.get("Stato_Conservazione") or "",
-                # tipo_opera and pubblicata are deliberately NOT here — see module docstring.
+                descrizione=row.get("Descrizione") or "",
+                autore=row.get("Autore") or "",
+                disegno=row.get("Disegno") or "",
+                esecuzione=row.get("Esecuzione") or "",
+                commissione=row.get("Commissione") or "",
+                film=row.get("Film") or "",
+                regista=row.get("Regista") or "",
+                produzione=row.get("Produzione") or "",
+                ruolo=row.get("Ruolo") or "",
+                # tipo_opera is set just below (on both create and update — see
+                # CATEGORIA_TO_SLUG above); pubblicata is deliberately NOT here — see module
+                # docstring, it stays a creation-only curatorial default.
             )
+            if tipo_opera is not None:
+                fields["tipo_opera"] = tipo_opera
             # tipo_opera has no model-level default, so it must be supplied on creation or the
             # INSERT fails its NOT NULL constraint. create_defaults REPLACES defaults entirely
             # on the create path (it does not merge) — so it must carry every field, not just
@@ -429,7 +480,7 @@ class Command(BaseCommand):
             obj, created = Opera.objects.update_or_create(
                 legacy_id=legacy_id,
                 defaults=fields,
-                create_defaults={**fields, "tipo_opera": default_tipo_opera},
+                create_defaults={**fields, "tipo_opera": tipo_opera or default_tipo_opera},
             )
             if not row.get("Titolo", "").strip():
                 stats.warn(f"Opere ID_Opera={legacy_id}: titolo mancante")
@@ -467,8 +518,11 @@ class Command(BaseCommand):
             )
             stats.bump("Immagini", "created" if created else "updated")
 
-            if not obj.file:
-                self._attach_image_file(obj, images_dir, stats)
+            # Always re-resolve, not just "if not obj.file": Nome_File/Percorso_Relativo can
+            # change between Access versions (e.g. Di_Cocco_Archivio_v15.accdb renamed every
+            # image file), and obj.file must track that — otherwise a previously-attached
+            # reference keeps pointing at a filename Access no longer has.
+            self._attach_image_file(obj, images_dir, stats)
 
     def _attach_image_file(self, immagine, images_dir, stats):
         import os
@@ -486,8 +540,38 @@ class Command(BaseCommand):
             for rel in candidates:
                 candidate_path = os.path.join(images_dir, rel)
                 if os.path.isfile(candidate_path):
+                    # Idempotent: without this, re-running with --images-dir after the
+                    # basename already changed once (e.g. a newer Access version renamed the
+                    # file) finds the old basename still occupying that storage path and
+                    # silently appends a random suffix to the new one instead of overwriting
+                    # it — which then leaks into nome_file-derived exports (export_datajs.py).
+                    if immagine.file and os.path.basename(immagine.file.name) == basename \
+                            and immagine.file.storage.exists(immagine.file.name):
+                        return
+                    if immagine.file:
+                        immagine.file.storage.delete(immagine.file.name)
+
+                    # A handful of Nome_File values are deliberately shared by several Immagine
+                    # rows (the same illustrazione photo documenting more than one related
+                    # work) — if the clean target name is already on disk with byte-identical
+                    # content (put there by one of those other rows earlier in this same run),
+                    # just point this row at it instead of re-saving, which is what produced
+                    # the "_<random>" suffix here before this check existed.
+                    target_name = immagine.file.field.generate_filename(immagine, basename)
+                    storage = immagine.file.storage
                     with open(candidate_path, "rb") as fh:
-                        immagine.file.save(basename, File(fh), save=True)
+                        candidate_bytes = fh.read()
+                    if storage.exists(target_name):
+                        with storage.open(target_name, "rb") as existing_fh:
+                            if existing_fh.read() == candidate_bytes:
+                                immagine.file.name = target_name
+                                immagine.save(update_fields=["file"])
+                                return
+                            stats.warn(
+                                f"Immagini legacy_id={immagine.legacy_id}: '{basename}' già "
+                                f"presente con contenuto diverso, salvato con nome alternativo"
+                            )
+                    immagine.file.save(basename, File(io.BytesIO(candidate_bytes)), save=True)
                     return
 
         # Reference-only, no bytes required: points at media/immagini/<basename> without
