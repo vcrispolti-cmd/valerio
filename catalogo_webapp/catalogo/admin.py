@@ -43,7 +43,7 @@ class OperaMostraInline(admin.TabularInline):
 class OperaAdmin(admin.ModelAdmin):
     list_display = ("numero_scheda", "titolo", "tipo_opera", "anno_testo", "pubblicata")
     list_filter = ("tipo_opera", "pubblicata", "collezione__tipo")
-    search_fields = ("numero_scheda", "numero_archivio", "titolo", "tecnica")
+    search_fields = ("numero_scheda", "numero_archivio", "titolo", "tecnica", "autore")
     autocomplete_fields = ["collezione"]
     inlines = [ImmagineInline, BibliografiaInline, OperaMostraInline]
     fieldsets = (
@@ -56,10 +56,25 @@ class OperaAdmin(admin.ModelAdmin):
                 "dimensioni_note",
             ),
         }),
-        ("Collezione e provenienza", {"fields": ("collezione", "collocazione", "provenienza", "acquisizioni_prestiti")}),
+        ("Collezione e provenienza", {
+            "fields": (
+                "collezione", "collocazione", "provenienza", "collezione_provenienza",
+                "acquisizioni_prestiti", "aste",
+            ),
+        }),
         ("Firma, iscrizioni e conservazione", {
             "fields": ("firma", "iscrizioni", "stato_conservazione", "note"),
             "classes": ("collapse",),
+        }),
+        ("Arte applicata", {
+            "fields": ("descrizione", "autore", "disegno", "esecuzione", "commissione"),
+            "classes": ("collapse",),
+            "description": "Campi specifici per le opere di tipo \u201cArte applicata\u201d.",
+        }),
+        ("Cinema", {
+            "fields": ("film", "regista", "produzione", "ruolo"),
+            "classes": ("collapse",),
+            "description": "Campi specifici per le opere di tipo \u201cCinema\u201d.",
         }),
     )
 
